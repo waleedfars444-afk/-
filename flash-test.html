@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>اختبار الفلاش</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #070b14; color: #d8f3ff; font-family: system-ui, sans-serif; padding: 12px; }
+  h1 { font-size: 18px; margin: 4px 0 10px; color: #4fd1ff; }
+  .box { background: #0e1626; border: 1px solid #1d3350; border-radius: 10px; padding: 10px; margin-bottom: 10px; }
+  video { width: 100%; max-height: 40vh; background: #000; border-radius: 8px; object-fit: cover; }
+  button { background: #12304d; color: #d8f3ff; border: 1px solid #2c6aa0; border-radius: 8px; padding: 12px 14px; font-size: 16px; margin: 4px 2px; }
+  button:active { background: #1d5a8f; }
+  #log { font-size: 14px; line-height: 1.7; white-space: pre-wrap; }
+  .ok { color: #5dffa0; } .bad { color: #ff7a7a; }
+  canvas { width: 100%; height: 90px; background: #050912; border-radius: 6px; }
+  #det { font-size: 22px; text-align: center; padding: 8px; border-radius: 8px; background: #101a2b; }
+  #det.on { background: #7a1020; color: #fff; }
+</style>
+</head>
+<body>
+<h1>اختبار الفلاش والكاميرا</h1>
+
+<div class="box">
+  <strong>تحذير:</strong> الصفحة بتومّض الفلاش، وممكن تضايق اللي عندهم حساسية للضوء.
+</div>
+
+<div class="box">
+  <button id="start">1) شغّل الكاميرا</button>
+  <video id="v" playsinline muted></video>
+  <div id="log">جاهز.</div>
+</div>
+
+<div class="box">
+  <strong>الجوال المُرسل:</strong><br>
+  <button id="tor">فلاش ثابت (تشغيل/إطفاء)</button>
+  <button id="pat">أرسل نمط وميض</button>
+</div>
+
+<div class="box">
+  <strong>الجوال المُستقبل:</strong> وجّه كاميرته نحو فلاش الجوال التاني<br>
+  <div id="det">لا يوجد وميض</div>
+  <canvas id="c" width="300" height="90"></canvas>
+  <div id="stat" style="font-size:13px;opacity:.8"></div>
+</div>
+
+<canvas id="w" width="64" height="48" style="display:none"></canvas>
+
+<script>
+const $ = id => document.getElementById(id);
+const log = (m, cls) => { const d = document.createElement('div'); if (cls) d.className = cls; d.textContent = m; $('log').appendChild(d); };
+let track = null, torchOn = false, hist = [], base = 0, lastHit = 0;
+
+async function setTorch(on) {
+  try { await track.applyConstraints({ advanced: [{ torch: on }] }); torchOn = on; return true; }
+  catch (e) { log('فشل تشغيل الفلاش: ' + e.name, 'bad'); return false; }
+}
+
+$('start').onclick = async () => {
+  $('log').textContent = '';
+  if (!navigator.mediaDevices || !window.isSecureContext) {
+    log('الكاميرا تحتاج رابط https. افتح الصفحة من رابط منشور، مو كملف محلي.', 'bad'); return;
+  }
+  try {
+    const s = await navigator.mediaDevices.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 640 }, height: { ideal: 480 }, frameRate: { ideal: 30 } }, audio: false });
+    $('v').srcObject = s; await $('v').play();
+    track = s.getVideoTracks()[0];
+    const caps = track.getCapabilities ? track.getCapabilities() : {};
+    const st = track.getSettings();
+    log('الكاميرا اشتغلت ✔ ' + (st.width || '?') + 'x' + (st.height || '?') + ' @' + (st.frameRate || '?') + 'fps', 'ok');
+    if (caps.torch) log('الفلاش مدعوم ✔', 'ok'); else log('الفلاش غير مدعوم مع هذه الكاميرا ✘', 'bad');
+    loop();
+  } catch (e) { log('خطأ: ' + e.name + ' - ' + e.message, 'bad'); }
+};
+
+$('tor').onclick = () => { if (!track) return log('شغّل الكاميرا أولاً', 'bad'); setTorch(!torchOn); };
+
+$('pat').onclick = async () => {
+  if (!track) return log('شغّل الكاميرا أولاً', 'bad');
+  const bits = [1,0,1,1,0,0,1,0,1,0,1,1,0,1];
+  const t0 = performance.now();
+  for (const b of bits) { await setTorch(!!b); await new Promise(r => setTimeout(r, 120)); }
+  await setTorch(false);
+  log('انتهى النمط خلال ' + Math.round(performance.now() - t0) + ' ms (المتوقع ' + bits.length * 120 + ')');
+};
+
+function loop() {
+  const v = $('v'), w = $('w'), x = w.getContext('2d', { willReadFrequently: true });
+  let frames = 0, tStat = performance.now();
+  const tick = () => {
+    if (v.readyState >= 2) {
+      x.drawImage(v, 0, 0, 64, 48);
+      const d = x.getImageData(0, 0, 64, 48).data;
+      let mx = 0;
+      for (let i = 0; i < d.length; i += 4) { const l = d[i] * .3 + d[i+1] * .59 + d[i+2] * .11; if (l > mx) mx = l; }
+      hist.push(mx); if (hist.length > 300) hist.shift();
+      base = base * .95 + mx * .05;
+      const hit = mx - base > 40;
+      if (hit) lastHit = performance.now();
+      const on = performance.now() - lastHit < 200;
+      $('det').className = on ? 'on' : ''; $('det').textContent = on ? 'تم اكتشاف وميض!' : 'لا يوجد وميض';
+      draw(); frames++;
+      const now = performance.now();
+      if (now - tStat > 1000) { $('stat').textContent = 'معدل التحليل: ' + frames + ' إطار/ثانية'; frames = 0; tStat = now; }
+    }
+    (v.requestVideoFrameCallback ? v.requestVideoFrameCallback.bind(v) : requestAnimationFrame)(tick);
+  };
+  tick();
+}
+
+function draw() {
+  const c = $('c'), g = c.getContext('2d');
+  g.clearRect(0, 0, c.width, c.height);
+  g.strokeStyle = '#4fd1ff'; g.beginPath();
+  hist.forEach((val, i) => { const px = i * c.width / 300, py = c.height - val / 255 * c.height; i ? g.lineTo(px, py) : g.moveTo(px, py); });
+  g.stroke();
+}
+</script>
+</body>
+</html>
